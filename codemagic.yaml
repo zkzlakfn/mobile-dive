@@ -1,0 +1,133 @@
+# Mobile Dive를 무료 Apple 계정(SideStore)용 IPA로 빌드하는 Codemagic 설정입니다.
+# .github/workflows/build-ipa.yml과 같은 작업을 합니다. 직접 눌러야만 시작합니다.
+workflows:
+  ipa:
+    name: IPA 빌드
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    environment:
+      xcode: 27.3
+      vars:
+        RUSTUP_TOOLCHAIN: "1.95.0"
+    scripts:
+      - name: 무료 계정용으로 고치기
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          ID = 'io.github.zkzlakfn.mobiledive'
+
+          def swap(path, pairs):
+              file = Path(path)
+              text = file.read_text()
+              for old, new in pairs:
+                  if text.count(old) != 1:
+                      raise SystemExit(f'{path}: 고칠 곳을 찾지 못했습니다: {old[:60]!r}')
+                  text = text.replace(old, new)
+              file.write_text(text)
+
+          # 1. VPN 확장과 제어 센터 확장, 유료 계정 권한 빼기
+          swap('iOS/project.yml', [
+              ('PRODUCT_BUNDLE_IDENTIFIER: io.github.pallavag.skydive.live\n', f'PRODUCT_BUNDLE_IDENTIFIER: {ID}\n'),
+              ('      - target: MobileDiveRoute\n        embed: true\n', ''),
+              ('      - target: DiveControls\n        embed: true\n', ''),
+              ('        com.apple.developer.networking.networkextension: [packet-tunnel-provider]\n', ''),
+              ('        keychain-access-groups:\n          - "$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)"\n          - "$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER).Controls"\n', ''),
+              ('        DiveControlGroup: $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER).Controls\n', ''),
+          ])
+          project = Path('iOS/project.yml')
+          text, count = re.subn(r'(?ms)^  MobileDiveRoute:\n.*?(?=^schemes:)', '', project.read_text())
+          if count != 1:
+              raise SystemExit('iOS/project.yml: 확장 부분을 찾지 못했습니다')
+          project.write_text(text)
+
+          # 2. 자체 VPN 대신 이미 켜져 있는 LocalDevVPN만 쓰기
+          swap('iOS/App/RecoveryTunnel.swift', [
+              ('        try await NETunnelProviderManager.loadAllFromPreferences().first {\n'
+               '            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerID\n'
+               '        }\n', '        nil\n'),
+              ('                    shared=true;displaced=false\n                    return\n                }\n            }\n',
+               '                    shared=true;displaced=false\n                    return\n                }\n            }\n'
+               '            if !shared {throw FlightFault.vpnStart}\n'),
+          ])
+          swap('iOS/App/FlightFault.swift', [
+              ('    static let vpnStart = Self(code: 21, title: "The local VPN didn’t start",\n'
+               '        message: "Another VPN or a VPN rule may be holding the connection.",\n'
+               '        steps: ["Open **Settings › General › VPN & Device Management** and disconnect other VPNs.",\n'
+               '                "Turn off **Connect On Demand** for any VPN that keeps coming back.",\n',
+               '    static let vpnStart = Self(code: 21, title: "LocalDevVPN을 켜 주세요",\n'
+               '        message: "이 버전은 LocalDevVPN으로 아이폰에 연결합니다.",\n'
+               '        steps: ["**LocalDevVPN** 앱을 열고 **Connect**를 누르세요.",\n'
+               '                "Mobile Dive로 돌아오세요.",\n'),
+          ])
+
+          print('수정 완료')
+          PY
+      - name: 빌드 도구 준비
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          xcodebuild -version
+          df -h /
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+            sh /tmp/rustup-init.sh -y --profile minimal --no-modify-path
+          fi
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup target add --toolchain 1.95.0 aarch64-apple-ios
+          command -v xcodegen || brew install xcodegen
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: 부품 빌드
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          FLIGHT_FETCH_LOCKED=1 bash Tools/prepare.sh
+      - name: 앱 빌드
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          set -o pipefail
+          mkdir -p out
+          xcodebuild build \
+            -project build/TestFlight/src/MobileDive.xcodeproj \
+            -scheme MobileDive -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DD \
+            -skipMacroValidation -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+            > out/build.log 2>&1 || { grep -E 'error:|FAILED' out/build.log | sort -u | head -40; tail -30 out/build.log; exit 1; }
+      - name: IPA 만들기
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          app=build/DD/Build/Products/Release-iphoneos/MobileDive.app
+          test -d "$app"
+          cat > out/app.entitlements <<'XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>com.apple.developer.kernel.increased-memory-limit</key><true/>
+          <key>com.apple.developer.background-tasks.continued-processing.inference</key><true/>
+          </dict></plist>
+          XML
+          # 임시 서명입니다. 진짜 서명은 SideStore가 합니다.
+          if [ -d "$app/Frameworks" ]; then
+            find "$app/Frameworks" -maxdepth 1 -mindepth 1 -exec codesign -f -s - {} \;
+          fi
+          codesign -f -s - --entitlements out/app.entitlements "$app"
+          mkdir -p out/Payload
+          ditto "$app" out/Payload/MobileDive.app
+          (cd out && zip -qry MobileDive.ipa Payload)
+          ls -lh out/MobileDive.ipa
+    artifacts:
+      - out/MobileDive.ipa
+      - out/build.log
+      - build/TestFlight/flight-core.log
