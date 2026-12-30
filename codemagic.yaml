@@ -37,7 +37,9 @@ workflows:
               ('      - target: DiveControls\n        embed: true\n', ''),
               ('        com.apple.developer.networking.networkextension: [packet-tunnel-provider]\n', ''),
               ('        keychain-access-groups:\n          - "$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)"\n          - "$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER).Controls"\n', ''),
-              ('        DiveControlGroup: $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER).Controls\n', ''),
+              # 한국어 아이폰에서는 한국어로 듣게 합니다. 앱별 언어 설정에서 영어로 바꿀 수 있습니다.
+              ('        DiveControlGroup: $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER).Controls\n',
+               '        CFBundleLocalizations: [en, ko]\n'),
           ])
           project = Path('iOS/project.yml')
           text, count = re.subn(r'(?ms)^  MobileDiveRoute:\n.*?(?=^schemes:)', '', project.read_text())
