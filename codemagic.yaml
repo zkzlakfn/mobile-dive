@@ -72,6 +72,7 @@ workflows:
             find "$app/Frameworks" -maxdepth 1 -mindepth 1 -exec codesign -f -s - {} \;
           fi
           codesign -f -s - "$app/PlugIns/DiveControls.appex"
+          codesign -f -s - "$app/PlugIns/DiveKeyboard.appex"
           codesign -f -s - --entitlements out/app.entitlements "$app"
           mkdir -p out/Payload
           ditto "$app" out/Payload/MobileDive.app
