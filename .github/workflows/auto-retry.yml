@@ -1,0 +1,33 @@
+# IPA 빌드가 맥을 배정받지 못해 끝나면 자동으로 다시 돌립니다.
+# 빌드가 실제로 시작된 뒤 난 오류는 다시 돌리지 않습니다.
+name: 자동 재시도
+
+on:
+  workflow_run:
+    workflows: ["IPA 빌드"]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 40
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+    steps:
+      - name: 맥을 못 받았으면 다시 돌리기
+        run: |
+          steps=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" --jq '[.jobs[].steps | length] | add // 0')
+          echo "시도 $ATTEMPT, 실행된 단계 수: $steps"
+          if [ "$steps" != "0" ]; then
+            echo "빌드 중에 난 오류라 다시 돌리지 않습니다."
+            exit 0
+          fi
+          sleep 60
+          gh run rerun "$RUN_ID" --repo "$REPO"
